@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -42,6 +43,16 @@ func (d *DNSWriter) Write(containers []Container, hostIP string) error {
 
 	for _, c := range containers {
 		if c.State != "running" {
+			continue
+		}
+		if strings.Contains(hostIP, ",") {
+			for _, ip := range strings.Split(hostIP, ",") {
+				ip = strings.TrimSpace(ip)
+				if ip == "" {
+					continue
+				}
+				fmt.Fprintf(file, "address=/%s/%s\n", c.Name, ip)
+			}
 			continue
 		}
 		fmt.Fprintf(file, "address=/%s/%s\n", c.Name, hostIP)
