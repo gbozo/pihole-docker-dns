@@ -202,10 +202,17 @@ func updateDNS(d *docker.DockerClient, w *dnswriter.DNSWriter, r *reload.Reloade
 			State:  c.State,
 		}
 	}
-	if err := w.Write(writerContainers, hostIP); err != nil {
+	changed, err := w.Write(writerContainers, hostIP)
+	if err != nil {
 		return err
 	}
-	log.Printf("DNS update: wrote %d entries to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
+	if !changed {
+		if *flVerbose {
+			log.Printf("DNS unchanged for %s, skipping write and reload", w.FilePath())
+		}
+		return nil
+	}
+	log.Printf("DNS update: wrote %d containers to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
 	if err := r.Reload(); err != nil {
 		log.Printf("DNS reload failed (method=%s): %v", r.Method(), err)
 	} else if r.Method() != "none" {
@@ -247,10 +254,17 @@ func updateDNSTraefik(d *docker.DockerClient, w *dnswriter.DNSWriter, r *reload.
 			State:  c.State,
 		}
 	}
-	if err := w.Write(writerContainers, hostIP); err != nil {
+	changed, err := w.Write(writerContainers, hostIP)
+	if err != nil {
 		return err
 	}
-	log.Printf("DNS update: wrote %d entries to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
+	if !changed {
+		if *flVerbose {
+			log.Printf("DNS unchanged for %s, skipping write and reload", w.FilePath())
+		}
+		return nil
+	}
+	log.Printf("DNS update: wrote %d hosts to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
 	if err := r.Reload(); err != nil {
 		log.Printf("DNS reload failed (method=%s): %v", r.Method(), err)
 	} else if r.Method() != "none" {
