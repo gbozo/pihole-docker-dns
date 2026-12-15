@@ -10,28 +10,28 @@ import (
 	"time"
 
 	"pihole-docker-dns/config"
-	"pihole-docker-dns/docker"
 	"pihole-docker-dns/dnswriter"
+	"pihole-docker-dns/docker"
 	"pihole-docker-dns/reload"
 )
 
 var (
 	flConfig    = flag.String("config", "config.yaml", "config file path")
-	flOutput   = flag.String("output", "", "output dnsmasq file")
-	flHostIP   = flag.String("host-ip", "", "host LAN IP address")
-	flDocker   = flag.String("docker", "", "docker host")
-	flPoll     = flag.Int("poll", 0, "poll interval in seconds")
-	flLabel    = flag.String("label", "", "container label to use for DNS")
-	flReload   = flag.String("reload", "", "reload method: none, sighup, api, reconfig")
-	flPihole   = flag.String("pihole", "", "Pi-hole host URL")
+	flOutput    = flag.String("output", "", "output dnsmasq file")
+	flHostIP    = flag.String("host-ip", "", "host LAN IP address")
+	flDocker    = flag.String("docker", "", "docker host")
+	flPoll      = flag.Int("poll", 0, "poll interval in seconds")
+	flLabel     = flag.String("label", "", "container label to use for DNS")
+	flReload    = flag.String("reload", "", "reload method: none, sighup, api, reconfig")
+	flPihole    = flag.String("pihole", "", "Pi-hole host URL")
 	flContainer = flag.String("container", "pihole", "Pi-hole container name")
-	flApiURL   = flag.String("api-url", "", "Pi-hole API URL")
-	flApiUser  = flag.String("api-user", "", "Pi-hole API user")
-	flApiPass  = flag.String("api-pass", "", "Pi-hole API password")
-	flAuthMth  = flag.String("auth-method", "", "API auth method: session, basic")
-	flTLD      = flag.String("tld", "", "traefik TLD to filter hosts (e.g., '.internal')")
-	flVerbose  = flag.Bool("v", false, "verbose output")
-	flTestAPI  = flag.Bool("test-api", false, "test API reload and exit")
+	flApiURL    = flag.String("api-url", "", "Pi-hole API URL")
+	flApiUser   = flag.String("api-user", "", "Pi-hole API user")
+	flApiPass   = flag.String("api-pass", "", "Pi-hole API password")
+	flAuthMth   = flag.String("auth-method", "", "API auth method: session, basic")
+	flTLD       = flag.String("tld", "", "traefik TLD to filter hosts (e.g., '.internal')")
+	flVerbose   = flag.Bool("v", false, "verbose output")
+	flTestAPI   = flag.Bool("test-api", false, "test API reload and exit")
 )
 
 func main() {
@@ -205,10 +205,11 @@ func updateDNS(d *docker.DockerClient, w *dnswriter.DNSWriter, r *reload.Reloade
 	if err := w.Write(writerContainers, hostIP); err != nil {
 		return err
 	}
+	log.Printf("DNS update: wrote %d entries to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
 	if err := r.Reload(); err != nil {
-		if *flVerbose {
-			log.Printf("reload failed: %v", err)
-		}
+		log.Printf("DNS reload failed (method=%s): %v", r.Method(), err)
+	} else if r.Method() != "none" {
+		log.Printf("DNS reload completed (method=%s)", r.Method())
 	}
 	return nil
 }
@@ -249,10 +250,11 @@ func updateDNSTraefik(d *docker.DockerClient, w *dnswriter.DNSWriter, r *reload.
 	if err := w.Write(writerContainers, hostIP); err != nil {
 		return err
 	}
+	log.Printf("DNS update: wrote %d entries to %s (host IP %s)", len(writerContainers), w.FilePath(), hostIP)
 	if err := r.Reload(); err != nil {
-		if *flVerbose {
-			log.Printf("reload failed: %v", err)
-		}
+		log.Printf("DNS reload failed (method=%s): %v", r.Method(), err)
+	} else if r.Method() != "none" {
+		log.Printf("DNS reload completed (method=%s)", r.Method())
 	}
 	return nil
 }

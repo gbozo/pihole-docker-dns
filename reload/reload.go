@@ -8,23 +8,26 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 )
 
 type Reloader struct {
-	method          string
-	authMethod      string
-	piholeHost     string
-	apiURL         string
-	apiUser        string
-	apiPassword   string
-	container      string
-	dockerHost    string
-	sid            string
-	csrf           string
-	debug          bool
+	mu          sync.Mutex
+	method      string
+	authMethod  string
+	piholeHost  string
+	apiURL      string
+	apiUser     string
+	apiPassword string
+	container   string
+	dockerHost  string
+	sid         string
+	csrf        string
+	debug       bool
 }
 
 type SessionResponse struct {
@@ -39,8 +42,8 @@ type SessionResponse struct {
 
 func New(method, piholeHost, apiURL, apiUser, apiPassword, container string) *Reloader {
 	r := &Reloader{
-		method:       method,
-		piholeHost:   piholeHost,
+		method:      method,
+		piholeHost:  piholeHost,
 		apiURL:      apiURL,
 		apiUser:     apiUser,
 		apiPassword: apiPassword,
@@ -65,12 +68,17 @@ func (r *Reloader) SetDebug(debug bool) {
 }
 
 func (r *Reloader) Reload() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	switch r.method {
 	case "sighup":
+		log.Printf("[reload] sending SIGHUP to dnsmasq in container %s", r.container)
 		return r.sighupReload()
 	case "api":
 		return r.apiReload()
 	case "reconfig":
+		log.Printf("[reload] running 'pihole reconfig' in container %s", r.container)
 		return r.dockerReconfig()
 	case "none":
 		return nil
@@ -128,21 +136,23 @@ func (r *Reloader) authenticate() error {
 	}
 
 	authURL := r.piholeHost + "/api/auth"
-	payload := fmt.Sprintf(`{"password":"%s"}`, r.apiPassword)
-	
+	payload, err := json.Marshal(map[string]string{"password": r.apiPassword})
+	if err != nil {
+		return fmt.Errorf("auth payload encoding failed: %w", err)
+	}
+
 	if r.debug {
 		log.Printf("[reload] auth: POST %s", authURL)
-		log.Printf("[reload] auth: payload %s", payload)
 		log.Printf("[reload] auth: headers Content-Type: application/json")
 	}
-	
-	req, err := http.NewRequest("POST", authURL, strings.NewReader(payload))
+
+	req, err := http.NewRequest("POST", authURL, strings.NewReader(string(payload)))
 	if err != nil {
 		return fmt.Errorf("auth request creation failed: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("auth request failed: %w", err)
@@ -184,7 +194,53 @@ func (r *Reloader) apiReload() error {
 	if r.authMethod == "basic" {
 		return r.apiReloadBasic()
 	}
+
+	// Always close the Pi-hole API session after the request so that
+	// sessions do not accumulate and hit webserver.api.max_sessions.
+	if r.sid != "" {
+		defer r.logout()
+	}
 	return r.apiReloadSession()
+}
+
+// logout closes the current Pi-hole API session. It is safe to call even when
+// no session is open.
+func (r *Reloader) logout() {
+	if r.sid == "" {
+		return
+	}
+	sid := r.sid
+	csrf := r.csrf
+	r.sid = ""
+	r.csrf = ""
+
+	logoutURL := r.piholeHost + "/api/auth"
+	req, err := http.NewRequest(http.MethodDelete, logoutURL, nil)
+	if err != nil {
+		log.Printf("[reload] auth: failed to create session logout request: %v", err)
+		return
+	}
+	req.Header.Set("X-FTL-SID", sid)
+	if csrf != "" {
+		req.Header.Set("X-FTL-CSRF", csrf)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[reload] auth: failed to close session: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	if resp.StatusCode >= 400 {
+		log.Printf("[reload] auth: session logout returned status %d", resp.StatusCode)
+		return
+	}
+	if r.debug {
+		log.Printf("[reload] auth: session closed (status %d)", resp.StatusCode)
+	}
 }
 
 func (r *Reloader) apiReloadBasic() error {
@@ -208,7 +264,7 @@ func (r *Reloader) apiReloadBasic() error {
 		req.SetBasicAuth(r.apiUser, r.apiPassword)
 	}
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("api request failed: %w", err)
@@ -224,6 +280,7 @@ func (r *Reloader) apiReloadBasic() error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("api returned status %d", resp.StatusCode)
 	}
+	log.Printf("[reload] Pi-hole DNS reload performed via API (basic auth)")
 	return nil
 }
 
@@ -232,7 +289,7 @@ func (r *Reloader) apiReloadSession() error {
 
 	if r.debug {
 		log.Printf("[reload] api: POST %s", url)
-		log.Printf("[reload] api: payload {}", "{}")
+		log.Printf("[reload] api: payload {}")
 		log.Printf("[reload] api: headers Content-Type: application/json")
 		log.Printf("[reload] api: X-FTL-SID %s", r.sid)
 		log.Printf("[reload] api: X-FTL-CSRF %s", r.csrf)
@@ -246,7 +303,7 @@ func (r *Reloader) apiReloadSession() error {
 	req.Header.Set("X-FTL-SID", r.sid)
 	req.Header.Set("X-FTL-CSRF", r.csrf)
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("api request failed: %w", err)
@@ -262,6 +319,7 @@ func (r *Reloader) apiReloadSession() error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("api returned status %d", resp.StatusCode)
 	}
+	log.Printf("[reload] Pi-hole DNS reload performed via API (session)")
 	return nil
 }
 
